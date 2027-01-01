@@ -1,0 +1,961 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:battery_plus/battery_plus.dart';
+import 'package:usb_serial/usb_serial.dart';
+import 'l10n.dart';
+import 'adb_service.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const HackApp());
+}
+
+class HackApp extends StatefulWidget {
+  const HackApp({super.key});
+  @override
+  State<HackApp> createState() => _HackAppState();
+}
+
+class _HackAppState extends State<HackApp> {
+  Locale _locale = const Locale('ar');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLocale();
+  }
+
+  Future<void> _loadLocale() async {
+    final sp = await SharedPreferences.getInstance();
+    final c = sp.getString('lang') ?? 'ar';
+    setState(() => _locale = Locale(c));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'فك رمز الهاتف',
+      debugShowCheckedModeBanner: false,
+      locale: _locale,
+      supportedLocales: const [Locale('ar'), Locale('en')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF0A0E17),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF00E5FF),
+          secondary: Color(0xFFFF2E63),
+          surface: Color(0xFF131A26),
+        ),
+        useMaterial3: true,
+      ),
+      home: const SplashPage(),
+    );
+  }
+}
+
+// ================= SPLASH =================
+class SplashPage extends StatefulWidget {
+  const SplashPage({super.key});
+  @override
+  State<SplashPage> createState() => _SplashPageState();
+}
+
+class _SplashPageState extends State<SplashPage> {
+  double _prog = 0;
+  String _status = '> init';
+  Timer? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    _t = Timer.periodic(const Duration(milliseconds: 80), (t) {
+      if (!mounted) return;
+      setState(() {
+        _prog += 0.035;
+        if (_prog >= 1) {
+          _prog = 1;
+          t.cancel();
+          Future.delayed(const Duration(milliseconds: 250), () {
+            if (!mounted) return;
+            Navigator.of(context).pushReplacement(
+              PageRouteBuilder(
+                transitionDuration: const Duration(milliseconds: 500),
+                pageBuilder: (_, a, __) => const HomePage(),
+                transitionsBuilder: (_, a, __, c) =>
+                    FadeTransition(opacity: a, child: c),
+              ),
+            );
+          });
+        }
+      });
+      _status = _prog < .3
+          ? '> init'
+          : _prog < .6
+              ? '> scan'
+              : _prog < .9
+                  ? '> bypass'
+                  : '> ready';
+    });
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.ar;
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF0A0E17), Color(0xFF131A26), Color(0xFF001B22)],
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const _Logo(),
+                  const SizedBox(height: 32),
+                  Text(
+                    l.splashText,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF00E5FF),
+                      letterSpacing: 1,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(_status,
+                      style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 14,
+                          color: Color(0xFF7CF))),
+                  const SizedBox(height: 32),
+                  SizedBox(
+                    width: 260,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: LinearProgressIndicator(
+                        value: _prog,
+                        minHeight: 8,
+                        backgroundColor: const Color(0xFF1E2838),
+                        color: const Color(0xFF00E5FF),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('${(_prog * 100).toInt()}%',
+                      style: const TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 40),
+                  Text('Abdullah Al-Yamani',
+                      style: TextStyle(
+                          color: Colors.white.withOpacity(.5),
+                          letterSpacing: 2,
+                          fontSize: 12)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Logo extends StatelessWidget {
+  const _Logo();
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 110,
+      height: 110,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          colors: [Color(0xFF00E5FF), Color(0xFFFF2E63)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF00E5FF).withOpacity(.5),
+            blurRadius: 30,
+            spreadRadius: 4,
+          ),
+        ],
+      ),
+      child: const Icon(Icons.lock_open_rounded, size: 60, color: Colors.white),
+    );
+  }
+}
+
+// ================= HOME =================
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  Locale _locale = const Locale('ar');
+  String? _model, _brand, _androidVer;
+  int? _battery;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final sp = await SharedPreferences.getInstance();
+    final code = sp.getString('lang') ?? 'ar';
+    if (mounted) setState(() => _locale = Locale(code));
+    try {
+      final a = await DeviceInfoPlugin().androidInfo;
+      _brand = a.brand;
+      _model = a.model;
+      _androidVer = a.version.release;
+    } catch (_) {}
+    try {
+      _battery = await Battery().batteryLevel;
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _changeLocale(Locale l) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('lang', l.languageCode);
+    setState(() => _locale = l);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L(_locale.languageCode);
+    return Directionality(
+      textDirection:
+          _locale.languageCode == 'ar' ? TextDirection.rtl : TextDirection.ltr,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          title: Text(
+            l.appTitle,
+            style: const TextStyle(
+                fontWeight: FontWeight.bold, color: Color(0xFF00E5FF)),
+          ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.settings, color: Color(0xFF00E5FF)),
+              onPressed: _openSettings,
+            ),
+          ],
+        ),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _deviceCard(l),
+              const SizedBox(height: 16),
+              _UsbPanel(localeCode: _locale.languageCode),
+              const SizedBox(height: 16),
+              _BreakerPanel(localeCode: _locale.languageCode),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _deviceCard(L l) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+            colors: [Color(0xFF131A26), Color(0xFF1E2838)]),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFF00E5FF).withOpacity(.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const Icon(Icons.phone_android, color: Color(0xFF00E5FF)),
+            const SizedBox(width: 8),
+            Text(l.deviceInfo,
+                style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF00E5FF))),
+          ]),
+          const Divider(color: Color(0xFF2A3648)),
+          _infoRow(l.brand, _brand ?? '-'),
+          _infoRow(l.model, _model ?? '-'),
+          _infoRow(l.android, _androidVer ?? '-'),
+          _infoRow(l.battery, _battery != null ? '$_battery%' : '-'),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(String k, String v) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(k, style: const TextStyle(color: Colors.white70)),
+            Text(v,
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+
+  void _openSettings() {
+    final l = L(_locale.languageCode);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF131A26),
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Directionality(
+          textDirection: _locale.languageCode == 'ar'
+              ? TextDirection.rtl
+              : TextDirection.ltr,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(l.language,
+                  style: const TextStyle(
+                      color: Color(0xFF00E5FF),
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(
+                    child: _langBtn(
+                        'العربية', _locale.languageCode == 'ar', () {
+                  Navigator.pop(context);
+                  _changeLocale(const Locale('ar'));
+                })),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: _langBtn(
+                        'English', _locale.languageCode == 'en', () {
+                  Navigator.pop(context);
+                  _changeLocale(const Locale('en'));
+                })),
+              ]),
+              const SizedBox(height: 20),
+              Text(l.about,
+                  style: const TextStyle(
+                      color: Color(0xFF00E5FF),
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Text(l.aboutText,
+                  style: const TextStyle(color: Colors.white70, height: 1.6)),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _langBtn(String label, bool active, VoidCallback onTap) =>
+      GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFF00E5FF) : const Color(0xFF1E2838),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(label,
+              style: TextStyle(
+                  color: active ? Colors.black : Colors.white,
+                  fontWeight: FontWeight.bold)),
+        ),
+      );
+}
+
+// ================= USB / ADB PANEL =================
+class _UsbPanel extends StatefulWidget {
+  final String localeCode;
+  const _UsbPanel({required this.localeCode});
+  @override
+  State<_UsbPanel> createState() => _UsbPanelState();
+}
+
+class _UsbPanelState extends State<_UsbPanel> {
+  final AdbService _adb = AdbService();
+  List<UsbDevice> _devices = [];
+  UsbDevice? _selected;
+  bool _loading = false;
+  bool _connected = false;
+  String _log = '';
+  final TextEditingController _codeCtrl = TextEditingController(text: '1234');
+
+  @override
+  void initState() {
+    super.initState();
+    _scan();
+  }
+
+  Future<void> _scan() async {
+    setState(() {
+      _loading = true;
+      _log = '...scanning USB';
+    });
+    try {
+      _devices = await UsbSerial.listDevices();
+      _log = 'found ${_devices.length} device(s)';
+      if (_devices.isNotEmpty && _selected == null) _selected = _devices.first;
+    } catch (e) {
+      _log = 'scan error: $e';
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _connect() async {
+    if (_selected == null) return;
+    setState(() {
+      _loading = true;
+      _log = 'connecting...';
+    });
+    final ok = await _adb.connect(_selected!);
+    setState(() {
+      _connected = ok;
+      _loading = false;
+      _log = ok ? 'ADB connected ✓' : 'connect failed. Enable USB Debugging on target phone';
+    });
+  }
+
+  Future<void> _sendCode() async {
+    if (!_connected) return;
+    setState(() => _log = 'sending code...');
+    try {
+      await _adb.tryCode(_codeCtrl.text.trim());
+      await _adb.openApp('com.android.launcher3');
+      setState(() => _log = 'code ${_codeCtrl.text} sent ✓');
+    } catch (e) {
+      setState(() => _log = 'error: $e');
+    }
+  }
+
+  Future<void> _disconnect() async {
+    await _adb.disconnect();
+    setState(() {
+      _connected = false;
+      _log = 'disconnected';
+    });
+  }
+
+  @override
+  void dispose() {
+    _adb.disconnect();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ar = widget.localeCode == 'ar';
+    final t = (String a, String b) => ar ? a : b;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+            colors: [Color(0xFF131A26), Color(0xFF0E1A2E)]),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFF00E5FF).withOpacity(.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            const Icon(Icons.usb, color: Color(0xFF00E5FF)),
+            const SizedBox(width: 8),
+            Text(
+              t('فتح الجهاز الآخر عبر USB', 'Open Target via USB'),
+              style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF00E5FF)),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+            t(
+              'اربط الهاتف الآخر بكابل OTG وفعّل "تصحيح USB" فيه ثم اضغط اتصال.',
+              'Connect the other phone with an OTG cable, enable "USB Debugging" on it, then tap Connect.',
+            ),
+            style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<UsbDevice>(
+            value: _selected,
+            dropdownColor: const Color(0xFF1E2838),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0xFF0A0E17),
+              labelText: t('الجهاز المكتشف', 'Detected Device'),
+              labelStyle: const TextStyle(color: Colors.white70),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFF2A3648)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFF2A3648)),
+              ),
+            ),
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            items: _devices
+                .map((d) => DropdownMenuItem(
+                      value: d,
+                      child: Text(
+                        '${d.productName ?? 'USB'} (${d.vid.toStringAsHex()}:${d.pid.toStringAsHex()})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ))
+                .toList(),
+            onChanged: (v) => setState(() => _selected = v),
+          ),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _loading ? null : _scan,
+                icon: const Icon(Icons.refresh),
+                label: Text(t('تحديث', 'Scan')),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF00E5FF),
+                  side: const BorderSide(color: Color(0xFF00E5FF)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: (_loading || _selected == null || _connected)
+                    ? null
+                    : _connect,
+                icon: const Icon(Icons.link),
+                label: Text(t('اتصال', 'Connect')),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00E5FF),
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ]),
+          if (_connected) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _codeCtrl,
+              keyboardType: TextInputType.text,
+              style: const TextStyle(
+                  color: Color(0xFF00E5FF),
+                  fontFamily: 'monospace',
+                  fontSize: 18),
+              decoration: InputDecoration(
+                labelText: t('الرمز المراد تجربته', 'Code to try'),
+                labelStyle: const TextStyle(color: Colors.white70),
+                filled: true,
+                fillColor: const Color(0xFF0A0E17),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFF2A3648)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFF2A3648)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _sendCode,
+              icon: const Icon(Icons.lock_open),
+              label: Text(t('فتح الجهاز الآن', 'Unlock Now')),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFF2E63),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                textStyle: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: _disconnect,
+              child: Text(t('فصل الاتصال', 'Disconnect'),
+                  style: const TextStyle(color: Colors.white54)),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0A0E17),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(children: [
+              Icon(
+                _connected ? Icons.check_circle : Icons.info_outline,
+                color: _connected
+                    ? const Color(0xFF00E5FF)
+                    : Colors.white54,
+                size: 16,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _log.isEmpty ? '—' : _log,
+                  style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontFamily: 'monospace'),
+                ),
+              ),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+extension _Hex on int {
+  String toStringAsHex() => '${toRadixString(16).padLeft(4, '0')}';
+}
+
+// ================= BREAKER PANEL =================
+enum CodeKind { digits, letters, pattern, mixed }
+
+class _BreakerPanel extends StatefulWidget {
+  final String localeCode;
+  const _BreakerPanel({required this.localeCode});
+  @override
+  State<_BreakerPanel> createState() => _BreakerPanelState();
+}
+
+class _BreakerPanelState extends State<_BreakerPanel> {
+  CodeKind _kind = CodeKind.digits;
+  int _length = 4;
+  bool _running = false;
+  String _current = '';
+  int _tried = 0;
+  double _speed = 0;
+  String? _found;
+  Timer? _timer;
+  List<String> _alphabet = [];
+  String _buffer = '';
+  int _seed = 0;
+  int _lastCount = 0;
+  DateTime _lastTick = DateTime.now();
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _buildAlphabet() {
+    switch (_kind) {
+      case CodeKind.digits:
+        _alphabet = List.generate(10, (i) => '$i');
+        break;
+      case CodeKind.letters:
+        _alphabet = 'abcdefghijklmnopqrstuvwxyz'.split('');
+        break;
+      case CodeKind.pattern:
+        _alphabet = List.generate(9, (i) => '${i + 1}');
+        break;
+      case CodeKind.mixed:
+        _alphabet = '0123456789abcdefghijklmnopqrstuvwxyz!@#\$%&*'.split('');
+        break;
+    }
+    _buffer = '';
+    _seed = 0;
+  }
+
+  String _nextCode() {
+    if (_kind == CodeKind.pattern) {
+      _seed++;
+      final sb = StringBuffer();
+      for (int i = 0; i < _length; i++) {
+        sb.write(((_seed * (i + 3) + i * 7) % 9) + 1);
+      }
+      return sb.toString();
+    }
+    final base = _alphabet.length;
+    if (_buffer.isEmpty) {
+      _buffer = List.filled(_length, _alphabet[0]).join();
+      return _buffer;
+    }
+    final arr = _buffer.split('');
+    int i = arr.length - 1;
+    while (i >= 0) {
+      int idx = _alphabet.indexOf(arr[i]) + 1;
+      if (idx < base) {
+        arr[i] = _alphabet[idx];
+        break;
+      } else {
+        arr[i] = _alphabet[0];
+        i--;
+      }
+    }
+    if (i < 0) {
+      _buffer = List.filled(_length, _alphabet[base - 1]).join();
+      _timer?.cancel();
+      setState(() {
+        _running = false;
+        _found = _current;
+      });
+      return _buffer;
+    }
+    _buffer = arr.join();
+    return _buffer;
+  }
+
+  void _start() {
+    if (_running) return;
+    _buildAlphabet();
+    _tried = 0;
+    _found = null;
+    _speed = 0;
+    _lastCount = 0;
+    _lastTick = DateTime.now();
+    setState(() => _running = true);
+    _timer = Timer.periodic(const Duration(milliseconds: 30), (_) {
+      if (!mounted || !_running) return;
+      for (int i = 0; i < 200; i++) {
+        final c = _nextCode();
+        if (!_running) break;
+        _current = c;
+        _tried++;
+        final now = DateTime.now();
+        final dt = now.difference(_lastTick).inMilliseconds / 1000.0;
+        if (dt >= 1) {
+          _speed = (_tried - _lastCount) / dt;
+          _lastCount = _tried;
+          _lastTick = now;
+        }
+      }
+      setState(() {});
+    });
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    setState(() => _running = false);
+  }
+
+  @override
+  Widget build(BuildContext ctx) {
+    final l = L(widget.localeCode);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+            colors: [Color(0xFF131A26), Color(0xFF0B1220)]),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFFF2E63).withOpacity(.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(l.homeTitle,
+              style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFFF2E63))),
+          const SizedBox(height: 12),
+          Text(l.codeType, style: const TextStyle(color: Colors.white70)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            _chip(l.typeDigits, CodeKind.digits),
+            _chip(l.typeLetters, CodeKind.letters),
+            _chip(l.typePattern, CodeKind.pattern),
+            _chip(l.typeMixed, CodeKind.mixed),
+          ]),
+          const SizedBox(height: 16),
+          Row(children: [
+            Text('${l.length}: $_length',
+                style: const TextStyle(color: Colors.white70)),
+            Expanded(
+              child: Slider(
+                value: _length.toDouble(),
+                min: 3,
+                max: 8,
+                divisions: 5,
+                activeColor: const Color(0xFF00E5FF),
+                label: '$_length',
+                onChanged: _running
+                    ? null
+                    : (v) => setState(() => _length = v.round()),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          _statBox(l.current, _current.isEmpty ? '—' : _current,
+              color: const Color(0xFF00E5FF), mono: true, size: 26),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: _statBox(l.tried, '$_tried')),
+            const SizedBox(width: 10),
+            Expanded(
+                child: _statBox(
+                    l.speed, '${_speed.toStringAsFixed(0)} ${l.perSecond}')),
+          ]),
+          const SizedBox(height: 16),
+          _statusBox(l),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _running ? null : _start,
+                icon: const Icon(Icons.play_arrow),
+                label: Text(l.start),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00E5FF),
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _running ? _stop : null,
+                icon: const Icon(Icons.stop),
+                label: Text(l.stop),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF2E63),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(String label, CodeKind kind) {
+    final active = _kind == kind;
+    return GestureDetector(
+      onTap: _running ? null : () => setState(() => _kind = kind),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? const Color(0xFF00E5FF) : const Color(0xFF1E2838),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: active
+                  ? const Color(0xFF00E5FF)
+                  : const Color(0xFF2A3648)),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                color: active ? Colors.black : Colors.white,
+                fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+
+  Widget _statBox(String label, String value,
+      {Color color = Colors.white, bool mono = false, double size = 20}) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A0E17),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label,
+              style: const TextStyle(color: Colors.white54, fontSize: 12)),
+          const SizedBox(height: 4),
+          Text(value,
+              style: TextStyle(
+                  color: color,
+                  fontSize: size,
+                  fontWeight: FontWeight.bold,
+                  fontFamily: mono ? 'monospace' : null)),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusBox(L l) {
+    if (_found != null) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF00E5FF).withOpacity(.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF00E5FF)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.check_circle, color: Color(0xFF00E5FF)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('${l.found}: $_found',
+                style: const TextStyle(
+                    color: Color(0xFF00E5FF), fontWeight: FontWeight.bold)),
+          ),
+        ]),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A0E17),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(children: [
+        Icon(_running ? Icons.autorenew : Icons.info_outline,
+            color: _running ? const Color(0xFFFF2E63) : Colors.white54,
+            size: 18),
+        const SizedBox(width: 8),
+        Text(_running ? l.running : l.idle,
+            style: TextStyle(
+                color: _running ? const Color(0xFFFF2E63) : Colors.white54,
+                fontWeight: FontWeight.w600)),
+      ]),
+    );
+  }
+}
